@@ -1,6 +1,4 @@
-import { useEffect, useState } from "react";
 import { authClient, authEnabled } from "./client";
-import { getLocalSessionUser, isBrowserLocal, subscribeLocalAuth } from "@/lib/local-store";
 
 export type AppUser = {
   id: string;
@@ -23,46 +21,17 @@ export type CurrentUserState = {
   isPending: boolean;
 };
 
-let cachedLocal: AppUser | null = null;
-let cachedLocalKey = "__none__";
-
-function readLocalUser(): AppUser | null {
-  const session = getLocalSessionUser();
-  const key = session ? `${session.id}:${session.displayName ?? ""}` : "";
-  if (key === cachedLocalKey) return cachedLocal;
-  cachedLocalKey = key;
-  cachedLocal = session
-    ? {
-        id: session.id,
-        displayName: session.displayName,
-        primaryEmail: null,
-        profileImageUrl: null,
-        isDevFallback: false,
-      }
-    : null;
-  return cachedLocal;
-}
-
 export function useCurrentUserState(): CurrentUserState {
-  const [localUser, setLocalUser] = useState<AppUser | null>(() =>
-    typeof window === "undefined" ? null : readLocalUser(),
-  );
-  useEffect(() => {
-    if (!isBrowserLocal()) return;
-    setLocalUser(readLocalUser());
-    return subscribeLocalAuth(() => setLocalUser(readLocalUser()));
-  }, []);
-
-  const { data, isPending } = authClient.useSession();
-  if (isBrowserLocal()) return { user: localUser, isPending: false };
   if (!authEnabled) return { user: DEV_USER, isPending: false };
+  // eslint-disable-next-line react-hooks/rules-of-hooks -- authEnabled is constant
+  const { data, isPending } = authClient.useSession();
   const user = data?.user;
   return {
     user: user
       ? {
           id: user.id,
           displayName: user.name ?? null,
-          primaryEmail: user.email?.endsWith("@users.dateos.local") ? null : (user.email ?? null),
+          primaryEmail: user.email ?? null,
           profileImageUrl: user.image ?? null,
           isDevFallback: false,
         }

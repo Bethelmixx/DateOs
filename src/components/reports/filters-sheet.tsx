@@ -30,7 +30,7 @@ export function FiltersSheet() {
                 type="button"
                 onClick={() => toggleCategory(c.id)}
                 className={cn(
-                  "h-9 rounded-full border px-3 text-xs font-medium",
+                  "min-h-11 rounded-full border px-3 text-xs font-medium",
                   categories.includes(c.id)
                     ? "border-primary bg-primary text-primary-fg"
                     : "border-border bg-surface-2 text-muted",
@@ -51,7 +51,7 @@ export function FiltersSheet() {
                 type="button"
                 onClick={() => toggleStatus(s.id)}
                 className={cn(
-                  "h-9 rounded-full border px-3 text-xs font-medium",
+                  "min-h-11 rounded-full border px-3 text-xs font-medium",
                   statuses.includes(s.id)
                     ? "border-primary bg-primary text-primary-fg"
                     : "border-border bg-surface-2 text-muted",

@@ -1,10 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
-import { getSql, withTransaction, type Sql } from "@/lib/db";
+import { getSql, type Sql } from "@/lib/db";
 import { asNumber, toIso } from "@/lib/format";
-import { isValidUsername, normalizeUsername, usernameToEmail } from "@/lib/auth/credentials";
-import { assertImageDataUrl } from "@/lib/image-data-url";
+import { isValidUsername, normalizeUsername } from "@/lib/auth/credentials";
 import type { Profile } from "@/lib/reports/types";
+import { computeReputation } from "@/lib/report-logic";
 
 type ProfileRow = {
   user_id: string;
@@ -50,33 +50,45 @@ export async function ensureProfile(sql: Sql, userId: string): Promise<void> {
   await sql`
     insert into profiles (user_id, username, display_name, avatar_url)
     values (${userId}, ${username}, ${auth?.name ?? null}, ${auth?.image ?? null})
-    on conflict (user_id) do nothing
   `;
 }
 
-export async function refreshReputation(sql: Sql, userId: string): Promise<void> {
-  await sql`
-    update profiles p
-    set reputation = greatest(
-          1,
-          least(
-            5,
-            3
-            + 0.15 * (
-              select count(*) from report_votes v
-              join reports r on r.id = v.report_id
-              where r.user_id = p.user_id and v.vote = 'confirm'
-            )
-            - 0.05 * (
-              select count(*) from report_votes v
-              join reports r on r.id = v.report_id
-              where r.user_id = p.user_id and v.vote = 'resolved'
-            )
-          )
-        ),
-        updated_at = now()
+/**
+ * Recalcula la reputación real de una persona desde sus reportes:
+ * confirmaciones recibidas y reportes verificados suben; reportes ocultos
+ * por denuncias bajan fuerte. Se llama al crear/votar/denunciar/borrar y
+ * al leer el propio perfil (así los perfiles viejos dejan el 3.0 fijo).
+ */
+export async function recalculateReputation(sql: Sql, userId: string): Promise<number> {
+  const rows = await sql<{
+    confirmations: unknown;
+    confirmed: unknown;
+    hidden: unknown;
+    unconfirmed_resolved: unknown;
+  }>`
+    select
+      coalesce(sum(confirmation_count), 0) as confirmations,
+      count(*) filter (where confirmation_count >= 3) as confirmed,
+      count(*) filter (where hidden_at is not null) as hidden,
+      count(*) filter (
+        where closed_at is not null and confirmation_count < 3
+      ) as unconfirmed_resolved
+    from reports
     where user_id = ${userId}
   `;
+  const row = rows[0];
+  const reputation = computeReputation({
+    confirmationsReceived: asNumber(row?.confirmations, 0),
+    confirmedReports: asNumber(row?.confirmed, 0),
+    hiddenReports: asNumber(row?.hidden, 0),
+    unconfirmedResolvedReports: asNumber(row?.unconfirmed_resolved, 0),
+  });
+  await sql`
+    update profiles
+    set reputation = ${reputation}, updated_at = now()
+    where user_id = ${userId}
+  `;
+  return reputation;
 }
 
 function mapProfile(row: ProfileRow): Profile {
@@ -91,86 +103,84 @@ function mapProfile(row: ProfileRow): Profile {
   };
 }
 
-async function loadProfile(sql: Sql, userId: string): Promise<Profile> {
-  const rows = await sql<ProfileRow>`
-    select p.user_id, p.username, p.display_name, p.avatar_url, p.reputation, p.created_at,
-           (select count(*) from reports r where r.user_id = p.user_id) as report_count
-    from profiles p
-    where p.user_id = ${userId}
-    limit 1
-  `;
-  const row = rows[0];
-  if (!row) throw new Error("No se pudo cargar el perfil");
-  return mapProfile(row);
-}
-
 export const getMyProfile = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }): Promise<Profile> => {
     const sql = await getSql();
     await ensureProfile(sql, context.userId);
-    return loadProfile(sql, context.userId);
+    await recalculateReputation(sql, context.userId);
+    const rows = await sql<ProfileRow>`
+      select p.user_id, p.username, p.display_name, p.avatar_url, p.reputation, p.created_at,
+             (select count(*) from reports r where r.user_id = p.user_id) as report_count
+      from profiles p
+      where p.user_id = ${context.userId}
+      limit 1
+    `;
+    const row = rows[0];
+    if (!row) throw new Error("No se pudo cargar el perfil");
+    return mapProfile(row);
   });
 
 export const updateMyProfile = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { username: string; displayName: string; avatarUrl?: string | null }) => {
-    const username = normalizeUsername(input.username);
-    if (!isValidUsername(username)) {
-      throw new Error("El usuario debe tener 3–20 caracteres (letras, números o _).");
+    const username = input.username.trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,24}$/.test(username)) {
+      throw new Error("El usuario debe tener 3–24 caracteres (letras, números o _).");
     }
     const displayName = input.displayName.trim().slice(0, 48);
     if (!displayName) throw new Error("Escribe un nombre para mostrar.");
     const avatarUrl = input.avatarUrl === undefined ? undefined : input.avatarUrl;
-    if (avatarUrl) assertImageDataUrl(avatarUrl, "La foto de perfil");
+    if (avatarUrl && avatarUrl.length > 380_000) {
+      throw new Error("La foto de perfil es demasiado pesada.");
+    }
     return { username, displayName, avatarUrl };
   })
   .handler(async ({ context, data }): Promise<Profile> => {
-    return withTransaction(async (sql) => {
-      await ensureProfile(sql, context.userId);
-      const email = usernameToEmail(data.username);
+    const sql = await getSql();
+    await ensureProfile(sql, context.userId);
 
-      const profileClash = await sql<{ user_id: string }>`
-        select user_id from profiles
-        where username = ${data.username} and user_id <> ${context.userId}
-        limit 1
-      `;
-      if (profileClash[0]) throw new Error("Ese nombre de usuario ya está en uso.");
+    const clash = await sql<{ user_id: string }>`
+      select user_id from profiles
+      where username = ${data.username} and user_id <> ${context.userId}
+      limit 1
+    `;
+    if (clash[0]) throw new Error("Ese nombre de usuario ya está en uso.");
 
-      const emailClash = await sql<{ id: string }>`
-        select id from "user"
-        where email = ${email} and id <> ${context.userId}
-        limit 1
-      `;
-      if (emailClash[0]) throw new Error("Ese nombre de usuario ya está en uso.");
+    // Valida la imagen real (firma JPEG/PNG/WebP) y la sube a Vercel Blob
+    // si hay token; si no, queda el data URL validado como fallback.
+    const storedAvatar =
+      data.avatarUrl === undefined
+        ? undefined
+        : await (await import("@/lib/storage.server")).storeAvatar(data.avatarUrl);
 
+    if (storedAvatar === undefined) {
       await sql`
-        update "user"
-        set name = ${data.username},
-            email = ${email},
-            "updatedAt" = now()
-        where id = ${context.userId}
+        update profiles
+        set username = ${data.username},
+            display_name = ${data.displayName},
+            updated_at = now()
+        where user_id = ${context.userId}
       `;
+    } else {
+      await sql`
+        update profiles
+        set username = ${data.username},
+            display_name = ${data.displayName},
+            avatar_url = ${storedAvatar},
+            updated_at = now()
+        where user_id = ${context.userId}
+      `;
+    }
 
-      if (data.avatarUrl === undefined) {
-        await sql`
-          update profiles
-          set username = ${data.username},
-              display_name = ${data.displayName},
-              updated_at = now()
-          where user_id = ${context.userId}
-        `;
-      } else {
-        await sql`
-          update profiles
-          set username = ${data.username},
-              display_name = ${data.displayName},
-              avatar_url = ${data.avatarUrl},
-              updated_at = now()
-          where user_id = ${context.userId}
-        `;
-      }
-
-      return loadProfile(sql, context.userId);
-    });
+    const rows = await sql<ProfileRow>`
+      select p.user_id, p.username, p.display_name, p.avatar_url, p.reputation, p.created_at,
+             (select count(*) from reports r where r.user_id = p.user_id) as report_count
+      from profiles p
+      where p.user_id = ${context.userId}
+      limit 1
+    `;
+    const row = rows[0];
+    if (!row) throw new Error("No se pudo actualizar el perfil");
+    return mapProfile(row);
   });

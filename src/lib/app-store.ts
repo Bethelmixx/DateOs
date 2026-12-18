@@ -2,7 +2,12 @@ import { create } from "zustand";
 import { DEFAULT_CENTER, type LatLng } from "./geo";
 import type { CategoryId, StatusId } from "./categories";
 
+export type LocationStatus = "pending" | "granted" | "unavailable" | "manual";
+
 type AppStore = {
+  locationStatus: LocationStatus;
+  locationLabel: string | null;
+  setLocationStatus: (status: LocationStatus, label?: string | null) => void;
   selectedReportId: string | null;
   createOpen: boolean;
   filtersOpen: boolean;
@@ -27,6 +32,10 @@ type AppStore = {
 };
 
 export const useAppStore = create<AppStore>((set) => ({
+  locationStatus: "pending",
+  locationLabel: null,
+  setLocationStatus: (status, label = null) =>
+    set({ locationStatus: status, locationLabel: label }),
   selectedReportId: null,
   createOpen: false,
   filtersOpen: false,

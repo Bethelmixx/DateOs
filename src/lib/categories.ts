@@ -81,16 +81,8 @@ export function severityLabel(id: string) {
   return SEVERITIES.find((s) => s.id === id)?.label ?? id;
 }
 
-export function statusFromVotes(confirm: number, resolved: number): StatusId {
-  const net = confirm - resolved;
-  if (net >= 10) return "confirmed";
-  if (net >= 1) return "pending";
-  return "unconfirmed";
-}
-
-export function statusFromConfirmations(count: number): StatusId {
-  return statusFromVotes(count, 0);
-}
+// La regla de estados vive en report-logic.ts (verde con 3 confirmaciones).
+export { statusFromConfirmations } from "./report-logic.ts";
 
 export function isCategoryId(value: string): value is CategoryId {
   return CATEGORIES.some((c) => c.id === value);

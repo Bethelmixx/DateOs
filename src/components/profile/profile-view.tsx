@@ -11,17 +11,20 @@ import { Stars } from "@/components/chrome/stars";
 import { Skeleton } from "@/components/ui/skeleton";
 import { authEnabled, signOut } from "@/lib/auth/client";
 import { compressImage } from "@/lib/image";
-import { getMyProfileApi, updateMyProfileApi } from "@/lib/profiles/api";
+import { getMyProfile, updateMyProfile } from "@/lib/profiles/server";
+import { createRecoveryCode } from "@/lib/auth/recovery";
 
 export function ProfileView() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
+  const [generatingCode, setGeneratingCode] = useState(false);
 
   const profile = useQuery({
     queryKey: ["profile"],
-    queryFn: () => getMyProfileApi(),
+    queryFn: () => getMyProfile(),
   });
 
   const [username, setUsername] = useState("");
@@ -39,7 +42,7 @@ export function ProfileView() {
 
   const save = useMutation({
     mutationFn: () =>
-      updateMyProfileApi({
+      updateMyProfile({
         data: {
           username,
           displayName,
@@ -63,14 +66,6 @@ export function ProfileView() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "No se pudo usar esa foto");
     }
-  }
-
-  if (profile.isError) {
-    return (
-      <main className="mx-auto min-h-dvh max-w-lg bg-bg px-4 py-6">
-        <p className="text-sm text-muted">No se pudo cargar el perfil. Vuelve al mapa e intenta de nuevo.</p>
-      </main>
-    );
   }
 
   if (profile.isPending || !profile.data) {
@@ -120,7 +115,10 @@ export function ProfileView() {
         <div className="mt-4">
           <Stars value={profile.data.reputation} />
         </div>
-        <p className="mt-1 text-xs text-subtle">Reputación inicial neutral. El peso por precisión llega después.</p>
+        <p className="mt-1 max-w-xs text-center text-xs text-subtle">
+          Reputación real: sube con las confirmaciones que reciben tus
+          reportes y baja si la comunidad los oculta por denuncias.
+        </p>
         <p className="mt-3 text-sm text-muted">
           <span className="tabular-nums font-medium text-fg">{profile.data.reportCount}</span> reportes publicados
         </p>
@@ -156,8 +154,41 @@ export function ProfileView() {
         </Button>
       </form>
 
+      <div className="mt-8 space-y-2 rounded-xl border border-border bg-surface p-4">
+        <h2 className="font-display text-sm font-semibold">Código de recuperación</h2>
+        <p className="text-xs leading-relaxed text-muted">
+          Si entras con usuario y contraseña, este código es la única forma de
+          recuperar tu cuenta si olvidas la clave. Generar uno nuevo invalida
+          el anterior y se muestra una sola vez.
+        </p>
+        {recoveryCode ? (
+          <p className="rounded-lg bg-surface-2 px-3 py-3 text-center font-mono text-lg tracking-widest">
+            {recoveryCode}
+          </p>
+        ) : null}
+        <Button
+          type="button"
+          variant="secondary"
+          className="w-full"
+          disabled={generatingCode}
+          onClick={() => {
+            setGeneratingCode(true);
+            void createRecoveryCode()
+              .then(({ code }) => setRecoveryCode(code))
+              .catch((err: Error) => toast.error(err.message))
+              .finally(() => setGeneratingCode(false));
+          }}
+        >
+          {generatingCode
+            ? "Generando…"
+            : recoveryCode
+              ? "Generar otro código"
+              : "Generar código nuevo"}
+        </Button>
+      </div>
+
       <p className="mt-8 text-center text-[11px] text-subtle">
-        Tu cuenta es solo un usuario. No pedimos correo ni teléfono.
+        Tu cuenta puede ser con Google o con usuario y contraseña.
       </p>
 
       {authEnabled ? (

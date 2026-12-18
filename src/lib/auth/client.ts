@@ -5,21 +5,8 @@ import {
   normalizeUsername,
   usernameToEmail,
 } from "./credentials";
-import { isBrowserLocal, localSignIn, localSignOut, localSignUp } from "@/lib/local-store";
 
-export const authClient = createAuthClient({
-  fetchOptions: {
-    customFetchImpl: async (url, init) => {
-      if (typeof window !== "undefined" && (window as Window & { __DATEOS_LOCAL__?: boolean }).__DATEOS_LOCAL__) {
-        return new Response("null", {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return fetch(url, init);
-    },
-  },
-});
+export const authClient = createAuthClient();
 
 export const authEnabled = true;
 
@@ -40,11 +27,19 @@ function authErrorMessage(error: { message?: string; status?: number; code?: str
   return error?.message ?? "No se pudo completar";
 }
 
-export async function signUpWithPassword(username: string, password: string): Promise<void> {
-  if (isBrowserLocal()) {
-    await localSignUp(username, password);
-    return;
-  }
+export async function signInWithGoogle(): Promise<void> {
+  const { error } = await authClient.signIn.social({
+    provider: "google",
+    callbackURL: "/",
+  });
+  if (error) throw new Error(authErrorMessage(error));
+}
+
+export async function signUpWithPassword(
+  username: string,
+  password: string,
+  options?: { redirect?: boolean },
+): Promise<void> {
   const name = normalizeUsername(username);
   if (!isValidUsername(name)) {
     throw new Error("Usa 3 a 20 letras, números o _");
@@ -58,19 +53,12 @@ export async function signUpWithPassword(username: string, password: string): Pr
     name,
   });
   if (error) throw new Error(authErrorMessage(error));
-  window.location.href = "/";
+  if (options?.redirect !== false) window.location.href = "/";
 }
 
 export async function signInWithPassword(username: string, password: string): Promise<void> {
-  if (isBrowserLocal()) {
-    await localSignIn(username, password);
-    return;
-  }
   const name = normalizeUsername(username);
-  if (!isValidUsername(name)) {
-    throw new Error("Usa 3 a 20 letras, números o _");
-  }
-  if (!password) {
+  if (!name || !password) {
     throw new Error("Escribe usuario y contraseña");
   }
   const { error } = await authClient.signIn.email({
@@ -82,11 +70,6 @@ export async function signInWithPassword(username: string, password: string): Pr
 }
 
 export async function signOut(redirectTo = "/"): Promise<void> {
-  if (isBrowserLocal()) {
-    localSignOut();
-    if (redirectTo && redirectTo !== "/") window.location.href = redirectTo;
-    return;
-  }
   const { error } = await authClient.signOut();
   if (error) throw new Error(error.message ?? "No se pudo cerrar sesión");
   window.location.href = redirectTo;
