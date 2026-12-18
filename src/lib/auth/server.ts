@@ -39,15 +39,21 @@ const LOCAL_DEV_ORIGINS = [
   "http://[::1]:8080",
 ];
 
+const PRODUCTION_ORIGINS = [
+  "https://dateos-alpha.vercel.app",
+  "https://dateos-bethelmi.vercel.app",
+  "https://dateos-git-main-bethelmi.vercel.app",
+];
 const trustedOrigins = Array.from(
   new Set(
-    [explicitBaseURL, vercelUrl, ...LOCAL_DEV_ORIGINS].filter(
+    [explicitBaseURL, vercelUrl, ...PRODUCTION_ORIGINS, ...LOCAL_DEV_ORIGINS].filter(
       (v): v is string => Boolean(v),
     ),
   ),
 );
 
-const databaseUrl = env("DATABASE_URL");
+const databaseUrl =
+  env("DATABASE_URL") ?? env("STORAGE_URL_DATABASE_URL") ?? env("POSTGRES_URL");
 const database = databaseUrl
   ? new Pool({ connectionString: databaseUrl })
   : { dialect: pgliteDialect(() => getPglite()), type: "postgres" as const };
