@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Clock, MapPin, ShieldOff } from "lucide-react";
+import { useState } from "react";
+import { Check, Clock, Flag, MapPin, ShieldOff, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +10,13 @@ import { Stars } from "@/components/chrome/stars";
 import { useAppStore } from "@/lib/app-store";
 import { categoryById, problemLabel, severityLabel } from "@/lib/categories";
 import { formatStamp, timeAgo } from "@/lib/format";
-import { deleteOwnReportApi, getReportApi, voteOnReportApi } from "@/lib/reports/api";
+import {
+  deleteReport,
+  flagReport,
+  getReport,
+  voteOnReport,
+} from "@/lib/reports/server";
+import type { FlagReason } from "@/lib/reports/types";
 import type { Report } from "@/lib/reports/types";
 import { cn } from "@/lib/utils";
 
@@ -32,15 +39,17 @@ export function ReportDetailSheet({ preview }: { preview: Report | undefined }) 
 
   const detail = useQuery({
     queryKey: ["report", selectedId],
-    queryFn: () => getReportApi({ data: selectedId! }),
+    queryFn: () => getReport({ data: selectedId! }),
     enabled: Boolean(selectedId),
   });
 
   const report = detail.data ?? preview;
 
+  const [flagOpen, setFlagOpen] = useState(false);
+
   const vote = useMutation({
     mutationFn: (kind: "confirm" | "resolved") =>
-      voteOnReportApi({ data: { reportId: selectedId!, vote: kind } }),
+      voteOnReport({ data: { reportId: selectedId!, vote: kind } }),
     onSuccess: async (updated) => {
       queryClient.setQueryData(["report", selectedId], updated);
       await queryClient.invalidateQueries({ queryKey: ["reports"] });
@@ -49,13 +58,30 @@ export function ReportDetailSheet({ preview }: { preview: Report | undefined }) 
   });
 
   const remove = useMutation({
-    mutationFn: () => deleteOwnReportApi({ data: selectedId! }),
+    mutationFn: () => deleteReport({ data: selectedId! }),
     onSuccess: async () => {
       toast.success("Reporte borrado");
       setSelectedReportId(null);
       await queryClient.invalidateQueries({ queryKey: ["reports"] });
     },
     onError: (err: Error) => toast.error(err.message || "No se pudo borrar"),
+  });
+
+  const flag = useMutation({
+    mutationFn: (reason: FlagReason) =>
+      flagReport({ data: { reportId: selectedId!, reason } }),
+    onSuccess: async (result) => {
+      setFlagOpen(false);
+      if (result.hidden) {
+        toast.success("Gracias. El reporte quedó oculto por denuncias.");
+        setSelectedReportId(null);
+      } else {
+        toast.success("Denuncia registrada. Gracias por cuidar la comunidad.");
+      }
+      await queryClient.invalidateQueries({ queryKey: ["reports"] });
+      await queryClient.invalidateQueries({ queryKey: ["report", selectedId] });
+    },
+    onError: (err: Error) => toast.error(err.message || "No se pudo denunciar"),
   });
 
   return (
@@ -112,7 +138,8 @@ export function ReportDetailSheet({ preview }: { preview: Report | undefined }) 
           <p className="flex items-center gap-1.5 text-xs text-muted">
             <MapPin className="size-3.5" />
             <span className="tabular-nums">
-              {report.lat.toFixed(5)}, {report.lng.toFixed(5)}
+              {report.approximateLocation ? "Zona aproximada: " : "Ubicación: "}
+              {report.lat.toFixed(3)}, {report.lng.toFixed(3)}
             </span>
           </p>
 
@@ -121,7 +148,9 @@ export function ReportDetailSheet({ preview }: { preview: Report | undefined }) 
             <Stat value={report.resolvedCount} label="Ya no ocurre" />
           </div>
           <p className="text-[11px] text-subtle">
-            El pin pasa a verde con 10 confirmaciones netas (confirmaciones menos “ya no ocurre”).
+            Pasa a verde con 3 confirmaciones independientes. Se cierra si 3 o
+            más personas dicen que ya no ocurre y superan a las confirmaciones.
+            {report.expiresAt ? ` Expira el ${formatStamp(report.expiresAt)}.` : ""}
           </p>
 
           {report.isOwner ? (
@@ -130,12 +159,17 @@ export function ReportDetailSheet({ preview }: { preview: Report | undefined }) 
                 Este reporte es tuyo. Otras personas podrán confirmarlo.
               </p>
               <Button
-                variant="ghost"
-                className="w-full text-status-red"
+                variant="danger"
+                className="w-full"
                 disabled={remove.isPending}
-                onClick={() => remove.mutate()}
+                onClick={() => {
+                  if (window.confirm("¿Borrar tu reporte? No se puede deshacer.")) {
+                    remove.mutate();
+                  }
+                }}
               >
-                {remove.isPending ? "Borrando…" : "Borrar reporte"}
+                <Trash2 className="size-4" />
+                {remove.isPending ? "Borrando…" : "Borrar mi reporte"}
               </Button>
             </div>
           ) : (
@@ -158,6 +192,45 @@ export function ReportDetailSheet({ preview }: { preview: Report | undefined }) 
               </Button>
             </div>
           )}
+
+          {!report.isOwner ? (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => setFlagOpen((v) => !v)}
+                className="flex min-h-11 w-full items-center justify-center gap-2 text-xs text-muted underline-offset-4 hover:underline"
+              >
+                <Flag className="size-3.5" />
+                {report.myFlag
+                  ? "Ya denunciaste este reporte"
+                  : "Denunciar este reporte"}
+              </button>
+              {flagOpen ? (
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      ["falso", "Es falso"],
+                      ["ofensivo", "Es ofensivo"],
+                      ["spam", "Es spam"],
+                      ["otro", "Otro motivo"],
+                    ] as [FlagReason, string][]
+                  ).map(([reason, label]) => (
+                    <Button
+                      key={reason}
+                      variant="secondary"
+                      disabled={flag.isPending}
+                      onClick={() => flag.mutate(reason)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                  <p className="col-span-2 text-[11px] text-subtle">
+                    Con 3 denuncias de personas distintas, el reporte se oculta.
+                  </p>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </article>
       )}
     </Drawer>

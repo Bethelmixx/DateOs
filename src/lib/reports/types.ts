@@ -2,6 +2,8 @@ import type { CategoryId, SeverityId, StatusId } from "@/lib/categories";
 
 export type VoteKind = "confirm" | "resolved";
 
+export type FlagReason = "falso" | "ofensivo" | "spam" | "otro";
+
 export type ReportAuthor = {
   userId: string;
   username: string;
@@ -24,6 +26,12 @@ export type Report = {
   resolvedCount: number;
   status: StatusId;
   createdAt: string;
+  expiresAt: string | null;
+  closedAt: string | null;
+  /** true si lat/lng vienen redondeados a zona aproximada (~100 m). */
+  approximateLocation: boolean;
+  flagCount: number;
+  myFlag: FlagReason | null;
   author: ReportAuthor;
   isOwner: boolean;
   myVote: VoteKind | null;

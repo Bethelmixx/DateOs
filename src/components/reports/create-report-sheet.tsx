@@ -7,9 +7,17 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useAppStore } from "@/lib/app-store";
-import { CATEGORIES, PROBLEM_TYPES, SEVERITIES, type CategoryId, type SeverityId } from "@/lib/categories";
+import {
+  CATEGORIES,
+  PROBLEM_TYPES,
+  SEVERITIES,
+  type CategoryId,
+  type SeverityId,
+} from "@/lib/categories";
+import { DEFAULT_CENTER, isDefaultCenter } from "@/lib/geo";
+import { roundPublicCoordinate } from "@/lib/report-logic";
 import { compressImage } from "@/lib/image";
-import { createReportApi } from "@/lib/reports/api";
+import { createReport } from "@/lib/reports/server";
 import { cn } from "@/lib/utils";
 
 export function CreateReportSheet() {
@@ -17,8 +25,11 @@ export function CreateReportSheet() {
   const setCreateOpen = useAppStore((s) => s.setCreateOpen);
   const reportLocation = useAppStore((s) => s.reportLocation);
   const userLocation = useAppStore((s) => s.userLocation);
+  const mapCenter = useAppStore((s) => s.mapCenter);
   const setReportLocation = useAppStore((s) => s.setReportLocation);
   const pinPickMode = useAppStore((s) => s.pinPickMode);
+  const locationStatus = useAppStore((s) => s.locationStatus);
+  const [confirmDefaultLocation, setConfirmDefaultLocation] = useState(false);
   const queryClient = useQueryClient();
 
   const [category, setCategory] = useState<CategoryId>("electricidad");
@@ -28,12 +39,18 @@ export function CreateReportSheet() {
   const [photo, setPhoto] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const loc = reportLocation ?? userLocation;
-  const canPublish = Boolean(loc);
+  const loc = reportLocation ?? userLocation ?? mapCenter ?? DEFAULT_CENTER;
+  // Sin GPS ni ciudad elegida, el pin puede estar en Caracas por defecto:
+  // hay que confirmarlo explícitamente antes de publicar.
+  const locationIsAssumed =
+    locationStatus === "unavailable" ||
+    (locationStatus !== "granted" &&
+      locationStatus !== "manual" &&
+      isDefaultCenter(loc));
 
   useEffect(() => {
-    if (open && !reportLocation && userLocation) setReportLocation(userLocation);
-  }, [open, userLocation, reportLocation, setReportLocation]);
+    if (open && !reportLocation) setReportLocation(loc);
+  }, [open, loc, reportLocation, setReportLocation]);
 
   useEffect(() => {
     setProblemType(PROBLEM_TYPES[category][0].id);
@@ -41,14 +58,14 @@ export function CreateReportSheet() {
 
   const mutation = useMutation({
     mutationFn: () =>
-      createReportApi({
+      createReport({
         data: {
           category,
           problemType,
           severity,
           description,
-          lat: loc!.lat,
-          lng: loc!.lng,
+          lat: loc.lat,
+          lng: loc.lng,
           photoData: photo,
         },
       }),
@@ -69,6 +86,7 @@ export function CreateReportSheet() {
     setSeverity("total");
     setDescription("");
     setPhoto(null);
+    setConfirmDefaultLocation(false);
   }
 
   async function onFile(file: File | undefined) {
@@ -94,18 +112,33 @@ export function CreateReportSheet() {
         <div>
           <h2 className="font-display text-xl font-semibold tracking-tight">Nuevo reporte</h2>
           <p className="mt-1 text-sm text-muted">
-            {pinPickMode || !userLocation
-              ? "Toca el mapa para ubicar el pin."
-              : "Se publicará en tu ubicación."}
+            {pinPickMode ? "Toca el mapa para ubicar el pin." : "Se publicará en tu ubicación."}
           </p>
         </div>
 
         <div className="flex items-center gap-2 rounded-xl border border-border bg-surface-2 px-3 py-2 text-xs text-muted">
           <MapPin className="size-4 text-primary" />
           <span className="tabular-nums">
-            {loc ? `${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}` : "Sin ubicación — toca el mapa"}
+            Zona aproximada pública: {roundPublicCoordinate(loc.lat).toFixed(3)},{" "}
+            {roundPublicCoordinate(loc.lng).toFixed(3)}
           </span>
         </div>
+
+        {locationIsAssumed ? (
+          <label className="flex items-start gap-2 rounded-xl border border-status-yellow/50 bg-surface-2 px-3 py-3 text-xs leading-relaxed text-fg">
+            <input
+              type="checkbox"
+              checked={confirmDefaultLocation}
+              onChange={(e) => setConfirmDefaultLocation(e.target.checked)}
+              className="mt-0.5 size-5 shrink-0"
+            />
+            <span>
+              No tenemos tu ubicación y el pin puede estar en Caracas por
+              defecto. Toca el mapa para ubicarlo en tu zona, elige tu ciudad
+              en el aviso del mapa, o confirma que el reporte sí es aquí.
+            </span>
+          </label>
+        ) : null}
 
         <Field label="Categoría">
           <ChipRow>
@@ -161,7 +194,7 @@ export function CreateReportSheet() {
               <button
                 type="button"
                 onClick={() => setPhoto(null)}
-                className="absolute right-2 top-2 grid size-8 place-items-center rounded-full bg-bg/80 text-fg"
+                className="absolute right-2 top-2 grid size-11 place-items-center rounded-full bg-bg/80 text-fg"
                 aria-label="Quitar foto"
               >
                 <X className="size-4" />
@@ -181,13 +214,12 @@ export function CreateReportSheet() {
 
         <Button
           className="w-full"
-          disabled={mutation.isPending || !canPublish}
-          onClick={() => {
-            if (!loc) return;
-            mutation.mutate();
-          }}
+          disabled={
+            mutation.isPending || (locationIsAssumed && !confirmDefaultLocation)
+          }
+          onClick={() => mutation.mutate()}
         >
-          {mutation.isPending ? "Publicando…" : canPublish ? "Publicar reporte" : "Ubica el pin en el mapa"}
+          {mutation.isPending ? "Publicando…" : "Publicar reporte"}
         </Button>
       </div>
     </Drawer>
@@ -221,7 +253,7 @@ function Chip({
       type="button"
       onClick={onClick}
       className={cn(
-        "h-9 rounded-full border px-3 text-xs font-medium transition-colors duration-150",
+        "min-h-11 rounded-full border px-3 text-xs font-medium transition-colors duration-150",
         active
           ? "border-primary bg-primary text-primary-fg"
           : "border-border bg-surface-2 text-muted hover:text-fg",

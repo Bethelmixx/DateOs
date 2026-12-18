@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { Map as LeafletMap, Marker as LeafletMarker, LeafletMouseEvent } from "leaflet";
 import type { Report } from "@/lib/reports/types";
-import { DEFAULT_CENTER, DEFAULT_ZOOM, isValidLatLng, type BoundingBox, type LatLng } from "@/lib/geo";
+import { DEFAULT_CENTER, DEFAULT_ZOOM, type BoundingBox, type LatLng } from "@/lib/geo";
+import { clusterByGrid } from "@/lib/report-logic";
 
-const TILES = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
+const TILES = "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
 
 type LeafletNS = typeof import("leaflet");
 
@@ -43,6 +44,7 @@ export function MapCanvas({
   const onPickRef = useRef(onPick);
   const pinPickRef = useRef(pinPickMode);
   const [ready, setReady] = useState(false);
+  const [zoom, setZoom] = useState(DEFAULT_ZOOM);
   onSelectRef.current = onSelect;
   onBoundsRef.current = onBounds;
   onPickRef.current = onPick;
@@ -66,8 +68,9 @@ export function MapCanvas({
         center: [DEFAULT_CENTER.lat, DEFAULT_CENTER.lng],
         zoom: DEFAULT_ZOOM,
       });
-      const tiles = L.tileLayer(TILES, {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      L.tileLayer(TILES, {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; CARTO',
+        subdomains: "abcd",
         maxZoom: 19,
       }).addTo(map);
       map.attributionControl.setPrefix("");
@@ -82,6 +85,7 @@ export function MapCanvas({
         });
       };
       map.on("moveend", emit);
+      map.on("zoomend", () => setZoom(map.getZoom()));
       map.on("click", (e: LeafletMouseEvent) => {
         if (!pinPickRef.current) return;
         onPickRef.current({ lat: e.latlng.lat, lng: e.latlng.lng });
@@ -118,7 +122,21 @@ export function MapCanvas({
     const map = mapRef.current;
     const L = LRef.current;
     if (!map || !L || !ready) return;
-    const keep = new Set(reports.map((r) => r.id));
+
+    // Agrupación por rejilla según zoom; el reporte seleccionado siempre
+    // se muestra como pin individual.
+    const selected = reports.find((r) => r.id === selectedId);
+    const rest = reports.filter((r) => r.id !== selectedId);
+    const clusters = clusterByGrid(rest, zoom);
+    if (selected) {
+      clusters.push({
+        id: selected.id,
+        lat: selected.lat,
+        lng: selected.lng,
+        items: [selected],
+      });
+    }
+    const keep = new Set(clusters.map((c) => c.id));
 
     for (const [id, marker] of markersRef.current) {
       if (!keep.has(id)) {
@@ -127,30 +145,46 @@ export function MapCanvas({
       }
     }
 
-    for (const report of reports) {
-      if (!isValidLatLng(report.lat, report.lng)) continue;
-      const html = `<div class="av-marker av-marker--${report.status}${report.id === selectedId ? " av-marker--selected" : ""}"><span></span></div>`;
+    for (const cluster of clusters) {
+      const isCluster = cluster.items.length > 1;
+      const report = cluster.items[0];
+      const html = isCluster
+        ? `<div class="av-cluster"><span>${cluster.items.length}</span></div>`
+        : `<div class="av-marker av-marker--${report.status}${report.id === selectedId ? " av-marker--selected" : ""}"><span></span></div>`;
+      const size = isCluster ? 40 : 28;
       const icon = L.divIcon({
         className: "av-marker-wrap",
         html,
-        iconSize: [28, 28],
-        iconAnchor: [14, 14],
+        iconSize: [size, size],
+        iconAnchor: [size / 2, size / 2],
       });
-      let marker = markersRef.current.get(report.id);
+      let marker = markersRef.current.get(cluster.id);
       if (!marker) {
-        marker = L.marker([report.lat, report.lng], { icon, zIndexOffset: 200 }).addTo(map);
+        marker = L.marker([cluster.lat, cluster.lng], {
+          icon,
+          zIndexOffset: isCluster ? 300 : 200,
+        }).addTo(map);
         marker.on("click", (ev) => {
           L.DomEvent.stopPropagation(ev);
-          onSelectRef.current(report.id);
+          if (cluster.items.length > 1) {
+            // Tocar un grupo acerca el mapa para separar los pines.
+            map.flyTo([cluster.lat, cluster.lng], Math.min(17, map.getZoom() + 2), {
+              duration: 0.6,
+            });
+          } else {
+            onSelectRef.current(cluster.items[0].id);
+          }
         });
-        markersRef.current.set(report.id, marker);
+        markersRef.current.set(cluster.id, marker);
       } else {
-        marker.setLatLng([report.lat, report.lng]);
+        marker.setLatLng([cluster.lat, cluster.lng]);
         marker.setIcon(icon);
-        marker.setZIndexOffset(report.id === selectedId ? 600 : 200);
+        marker.setZIndexOffset(
+          cluster.id === selectedId ? 600 : isCluster ? 300 : 200,
+        );
       }
     }
-  }, [reports, selectedId, ready]);
+  }, [reports, selectedId, ready, zoom]);
 
   useEffect(() => {
     const map = mapRef.current;
