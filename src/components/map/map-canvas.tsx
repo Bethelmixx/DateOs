@@ -4,8 +4,12 @@ import type { Report } from "@/lib/reports/types";
 import { DEFAULT_CENTER, DEFAULT_ZOOM, type BoundingBox, type LatLng } from "@/lib/geo";
 import { clusterByGrid } from "@/lib/report-logic";
 
-// OpenStreetMap standard tiles: free, no API key (CARTO basemaps now demand one).
-const TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+// Esri World Dark Gray Canvas: a real dark basemap, free, no API key —
+// the clean night look of the Muse test version (CARTO now demands a key).
+const TILES =
+  "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}";
+const LABELS =
+  "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}";
 
 type LeafletNS = typeof import("leaflet");
 
@@ -70,9 +74,10 @@ export function MapCanvas({
         zoom: DEFAULT_ZOOM,
       });
       L.tileLayer(TILES, {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-        maxZoom: 19,
+        attribution: "Esri, HERE, Garmin, © OpenStreetMap contributors",
+        maxZoom: 16,
       }).addTo(map);
+      L.tileLayer(LABELS, { maxZoom: 16 }).addTo(map);
       map.attributionControl.setPrefix("");
 
       const emit = () => {
